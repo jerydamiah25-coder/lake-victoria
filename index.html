@@ -355,7 +355,7 @@ footer a { color: var(--lake); }
 
       <section class="panel" aria-labelledby="h-fac">
         <div class="panel-head"><h2 id="h-fac">Fish factory</h2><button type="button" class="add" id="goFactory2">Go to the factory</button></div>
-        <p class="hint">Every Nile perch landed by the fishers or lifted out of a prison trap goes to the factory, where its swim bladder (sold as fish maw) is cut out and sold.</p>
+        <p class="hint">Every Nile perch lifted out of one of your prison traps goes to the factory, where its swim bladder (sold as fish maw) is cut out and sold.</p>
         <div class="slider">
           <div class="row"><span>Price per swim bladder</span><output id="priceOut" for="price">$300</output></div>
           <input type="range" id="price" min="200" max="400" step="10" value="300">
@@ -790,7 +790,7 @@ function siteDay(m, avg) {
       bump('fished', f.sp);
       if (f.sp === 'perch') factory.total.fished++;
       // at the site on screen the fish swims into the canoe's gillnet and is hauled in; elsewhere it's simply gone
-      if (site === view) Object.assign(f, { state: 'netted', netT: 0, netOff: -site.canoe.dir * R(30, 150), netY: R(SURF + 25, SURF + 140), prey: null });
+      if (site === view) Object.assign(f, { state: 'netted', netT: 0, inNet: false, netOff: -site.canoe.dir * R(30, 150), netY: R(SURF + 25, SURF + 140), prey: null });
       else f.dead = true;
       continue;
     }
@@ -905,12 +905,14 @@ function updateFish(f, dt, hunters) {
   }
   if (f.state === 'netted') {
     // swim into the net, struggle in its mesh, then get hauled up into the canoe
-    const C = site.canoe; f.netT += dt;
+    const C = site.canoe;
     const nx = C.x + f.netOff, cx = C.x + C.dir * 4, cy = SURF - 12;
-    if (f.netT < 1.2) { const k = Math.min(1, dt * 4); f.x += (nx - f.x) * k; f.y += (f.netY - f.y) * k; f.face = nx > f.x ? 1 : -1; }
-    else if (f.netT < 2.6) { f.x = nx; f.y = f.netY; f.tilt = .25; }
+    // it swims over to the net from wherever it was; the clock only starts once it's caught in the mesh
+    if (!f.inNet) { f.inNet = swimTo(f, nx, f.netY, s.speed * 1.2, dt); return; }
+    f.netT += dt;
+    if (f.netT < 1.4) { f.x = nx; f.y = f.netY; f.tilt = .25; }
     else {
-      const k = Math.min(1, (f.netT - 2.6) / .8);
+      const k = Math.min(1, (f.netT - 1.4) / .8);
       f.x = nx + (cx - nx) * k; f.y = f.netY + (cy - f.netY) * k - Math.sin(Math.PI * k) * 40; f.tilt = k * 1.4;
       if (k >= 1) { f.dead = true; C.landed++; C.arms = .4; }
     }
@@ -1836,6 +1838,15 @@ function drawCraneBoat(Lf) {
 // few days the fishers haul it into the canoe. Each fish in the net stands for a share of the catch the model expects
 // here (same fishing rates as the numbers), so the haul totals stay real even though only a handful of fish are drawn.
 const NET_FISH_PER_S = .45, HAUL_EVERY = DAY * 4;
+// swim toward a point at a fish's own speed, tail beating and nose turning toward where it's heading; true once there
+function swimTo(f, x, y, speed, dt) {
+  const dx = x - f.x, dy = y - f.y, d = Math.hypot(dx, dy), step = speed * dt;
+  f.wob += dt * 9;
+  if (d <= step + 1) { f.x = x; f.y = y; f.tilt = 0; return true; }
+  f.x += dx / d * step; f.y += dy / d * step;
+  f.face = dx >= 0 ? 1 : -1; f.tilt = clamp(dy / (Math.abs(dx) + 1), -.5, .5) * f.face;
+  return false;
+}
 function updateNet(dt) {
   const C = site.canoe, N = site.net || (site.net = { tokens: [], soak: 0, haul: null, show: 0, per: 0, perT: 0, last: null });
   N.show = Math.max(0, N.show - dt);
@@ -1853,27 +1864,29 @@ function updateNet(dt) {
       // which kind swims in follows what the fishers here would actually catch: mostly dagaa, some perch and cichlids
       let r = Math.random() * wsum, sp = 'dagaa';
       for (const k in w) { r -= w[k]; if (r <= 0) { sp = k; break; } }
-      const s = SP[sp], from = Math.random() < .5 ? -1 : 1;
-      N.tokens.push({ sp, off: -C.dir * R(30, 150), ny: R(SURF + 22, SURF + 140), x: C.x - C.dir * 90 + from * R(140, 220), y: R(SURF + 40, SURF + 220),
-        t: 0, len: R(s.len[0], s.len[1]), wob: R(0, 6), face: -from, tilt: 0 });
+      // it swims in from beyond the edge of the view, from the rest of the lake, on the side nearer the net
+      const s = SP[sp], from = C.x < W / 2 ? -1 : 1;
+      N.tokens.push({ sp, off: -C.dir * R(30, 150), ny: R(SURF + 22, SURF + 140), x: W / 2 + from * (W / 2 + 40), y: R(SURF + 60, 460),
+        len: R(s.len[0], s.len[1]), wob: R(0, 6), face: -from, tilt: 0, caught: false });
     }
-    if (N.soak > HAUL_EVERY && N.tokens.length) { N.haul = { t: 0, n: N.tokens.length }; N.soak = 0; }
+    const caught = N.tokens.filter(k => k.caught).length;
+    if (N.soak > HAUL_EVERY && caught) { N.haul = { t: 0, n: caught }; N.soak = 0; }
   }
   const lift = N.haul ? Math.min(1, N.haul.t / 2.5) : 0;
   for (const k of N.tokens) {
-    k.t += dt; if (k.t < 2) k.wob += dt * 9;
-    const nx = C.x + k.off, ny = k.ny + (SURF - 6 - k.ny) * lift;
-    // swimming in, then caught by the gills in the mesh
-    if (k.t < 2 && !N.haul) { const q = Math.min(1, dt * 2.5); k.face = nx > k.x ? 1 : -1; k.x += (nx - k.x) * q; k.y += (ny - k.y) * q; }
-    // once its gills are caught in the mesh the fish just hangs there until the net is hauled
-    else { k.x = nx; k.y = ny; k.tilt = .25; }
+    const nx = C.x + k.off;
+    if (k.caught) {
+      // once its gills are caught in the mesh the fish just hangs there until the net is hauled
+      k.x = nx; k.y = k.ny + (SURF - 6 - k.ny) * lift; k.tilt = .25;
+    } else if (swimTo(k, nx, k.ny, SP[k.sp].speed * 1.2, dt)) k.caught = true;
   }
   if (N.haul) {
     N.haul.t += dt; C.arms = .3;
     if (N.haul.t > 3.2) {
       C.landed += N.haul.n;
       N.last = { n: N.haul.n * N.per, t: N.haul.n * N.perT };
-      N.show = 6; N.tokens = []; N.haul = null;
+      // fish still on their way in stay for the next set of the net
+      N.show = 6; N.tokens = N.tokens.filter(k => !k.caught); N.haul = null;
     }
   }
 }
@@ -2035,19 +2048,18 @@ function drawFish(f, s = SP[f.sp], k = 1) {
 const fmtMoney = n => n >= 1e9 ? `$${+(n / 1e9).toPrecision(3)} billion` : n >= 1e6 ? `$${+(n / 1e6).toPrecision(3)} million` : `$${Math.round(n).toLocaleString()}`;
 // landed perch on screen -> real market-size perch delivered to the factory
 const landedReal = n => n * bt.perch * 1000 / LANDED_KG;
+// only perch caught by your prison traps count: the fishers' own catch is theirs, not the factory's
 function factoryNumbers() {
-  const T = tally(sites), fished = T.fished.perch || 0, trapped = T.trapped.perch || 0;
-  const del = landedReal(fished + trapped), all = landedReal(factory.total.fished + factory.total.trapped);
-  return { fished: landedReal(fished), trapped: landedReal(trapped), del, money: del * opts.price, all, allMoney: all * opts.price,
-    allFished: landedReal(factory.total.fished) * opts.price, allTrapped: landedReal(factory.total.trapped) * opts.price };
+  const del = landedReal(tally(sites).trapped.perch || 0), all = landedReal(factory.total.trapped);
+  return { del, money: del * opts.price, all, allMoney: all * opts.price };
 }
 function updateFactoryPanel() {
   const N = factoryNumbers();
   $('fDel').textContent = `≈${fmtS(N.del)}`;
-  $('fDelSrc').textContent = `fishers ${fmtS(N.fished)} · prisons ${fmtS(N.trapped)}`;
+  $('fDelSrc').textContent = 'from your prison traps';
   $('fMoney').textContent = fmtMoney(N.money);
   $('fMoneyYr').textContent = `≈ ${fmtMoney(N.money * 12)} a year at this pace`;
-  $('fTotal').textContent = `Since day 0: ≈ ${fmt(N.all)} perch delivered and ≈ ${fmtMoney(N.allMoney)} from their swim bladders (${fmtMoney(N.allFished)} from fishers' catch, ${fmtMoney(N.allTrapped)} from prison traps).`;
+  $('fTotal').textContent = N.all ? `Since day 0: ≈ ${fmt(N.all)} perch delivered from your traps and ≈ ${fmtMoney(N.allMoney)} from their swim bladders.` : 'No perch caught by your traps yet, so no money yet. Set up prison traps to start earning.';
   const label = mode === 'factory' ? 'Back to the lake' : 'Go to the fish factory';
   $('goFactory').textContent = label; $('goFactory2').textContent = mode === 'factory' ? 'Back to the lake' : 'Go to the factory';
 }
@@ -2080,7 +2092,7 @@ function renderFactory(dt) {
   ctx.font = '600 12px "IBM Plex Mono", Menlo, monospace'; ctx.fillStyle = '#e6efe9';
   ctx.fillText(`≈ ${fmt(N.del)} bladders at $${opts.price} each`, 48, 202);
   ctx.fillStyle = '#9fb8ad';
-  ctx.fillText(`fishers ≈ ${fmtS(N.fished)} · prison traps ≈ ${fmtS(N.trapped)}`, 48, 222);
+  ctx.fillText(N.all ? 'all from your prison traps' : 'no perch from your traps yet', 48, 222);
   ctx.fillStyle = '#e6efe9';
   ctx.fillText(`SINCE DAY 0: ≈ ${fmtMoney(N.allMoney)}`, 48, 250);
   // delivery bay with crates of perch
