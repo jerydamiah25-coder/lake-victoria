@@ -479,7 +479,7 @@ footer a { color: var(--lake); }
         <ul class="mlist" id="aList"></ul>
       </div>
       <div class="meter death">
-        <span class="label">Fish killed by algae · suffocated</span>
+        <span class="label">Fish killed by low oxygen · suffocated</span>
         <strong id="aDead">≈ 0</strong>
         <ul class="mlist" id="aDeadList"></ul>
       </div>
@@ -490,7 +490,7 @@ footer a { color: var(--lake); }
       <span class="status" id="algaeWhere"></span>
     </div>
     <canvas id="algaeChart" aria-label="Line chart of algae level and Nile perch numbers over simulated days"></canvas>
-    <p class="hint">Haplochromine cichlids eat algae. When Nile perch eat the cichlids, less algae gets eaten and the water turns green. When a big bloom dies, rotting algae use up the oxygen and fish suffocate; Nile perch need the most oxygen, so they die first. The fewer Nile perch are left, the lower the algae: take them all out and the cichlids graze the water back to the clear lake of the 1960s.</p>
+    <p class="hint">Haplochromine cichlids eat algae. When Nile perch eat the cichlids, less algae gets eaten and the water turns green. When a big bloom dies, rotting algae use up the oxygen in the water. Every fish needs a minimum: Nile perch about 3 mg/L, dagaa 2.5, ningu 2, cichlids and ngege 1.5, tilapia 1. Below that, fish crowd up to the surface gasping, and many suffocate and float up belly-first. The fewer Nile perch are left, the lower the algae: take them all out and the cichlids graze the water back to the clear lake of the 1960s.</p>
   </section>
 
   <footer>
@@ -589,9 +589,12 @@ const SITES = [
 // before the perch boom, open-lake water held only about 2–3 µg/L. Perch eat the cichlids that graze the algae, so here
 // algae follow the perch: half the perch, half the extra algae; no perch left, and the water drifts back to 1960s levels.
 const ALGAE_1960 = 2.5;
-// When a bloom over about 25 µg/L dies off, rotting algae strip the oxygen and fish suffocate. Nile perch need the most oxygen
-// (they were most of the fish in the Nyanza Gulf kills); tilapia can gulp air at the surface and cope best.
-const ALGAE_SAFE = 25, ALGAE_SENS = { perch: 1.6, tilapia: .4, cichlid: .7, dagaa: 1, ngege: .6, ningu: .8 };
+// Dissolved oxygen in mg/L. Healthy lake water holds about 7–8; thick algae use it up at night, so it sits lower in green water.
+// When a bloom over about 25 µg/L dies off, rotting algae strip the oxygen out within a day. Below O2_NEED a fish can't
+// get enough oxygen and starts to die: Nile perch need the most (they avoid water under about 3 mg/L and were most of the
+// fish in the Nyanza Gulf kills); tilapia can gulp air at the surface and survive under 1 mg/L.
+const ALGAE_SAFE = 25, O2_NEED = { perch: 3, dagaa: 2.5, ningu: 2, cichlid: 1.5, ngege: 1.5, tilapia: 1 };
+const o2Normal = a => clamp(8 - .06 * a, 3, 8);
 const LAKE = '50,38 102,34 130,30 146,24 178,38 206,46 210,58 226,62 270,66 258,82 246,98 222,90 234,130 194,178 162,210 202,230 162,250 122,258 118,290 106,266 66,266 50,290 42,250 34,162 26,114 42,82';
 
 // Lake-wide fish counts at the start, used to turn fish on screen into real numbers.
@@ -700,7 +703,7 @@ function spawnEdge(sp) {
 
 function makeSite(def, plan) {
   const s = { ...def, traps: plan.map(newTrap), sel: 0, obs: [], canoe: { x: R(200, 800), dir: Math.random() < .5 ? 1 : -1, landed: 0, arms: 0 }, fish: [], parts: [], nests: [], eggs: [], hist: [], log: [], today: blankDay(), days: [],
-    stats: { eaten: 0, eatenReal: 0, cannibal: 0 }, algae: def.chl, algaeDead: {} };
+    stats: { eaten: 0, eatenReal: 0, cannibal: 0 }, algae: def.chl, oxygen: o2Normal(def.chl), algaeDead: {} };
   layout(s);
   at(s, () => {
     for (const k in START) {
@@ -813,21 +816,31 @@ function algaeDay(c, m) {
   const left = clamp(c.perch / site.perch0, 0, 1.5);
   const target = (ALGAE_1960 + (site.chl - ALGAE_1960) * left) * (left > 0 ? (rainy(m) ? 1.15 : .92) : 1);
   site.algae = Math.max(ALGAE_1960 * .8, site.algae + (target - site.algae) * .06 + R(-.3, .3) * Math.min(1, left * 2 + .2));
-  // a bloom dying off: the chance and the share of fish that suffocate both grow with how far algae are over the safe level
-  const over = site.algae - ALGAE_SAFE;
-  if (over <= 0 || Math.random() > over * .0005) return;
-  const share = Math.min(.08, over / 800);
+  // oxygen: a big bloom that dies off crashes it; otherwise it climbs back toward what the algae level allows over a few days
+  const normal = o2Normal(site.algae), over = site.algae - ALGAE_SAFE;
+  const crash = over > 0 && Math.random() < over * .001;
+  if (crash) {
+    site.oxygen = clamp(normal - over * .2 - R(.5, 1.5), .3, normal);
+    site.algae *= .85;  // the dead bloom sinks and rots
+    log(`<b>Algae bloom died off.</b> Rotting algae pulled the oxygen down to ${site.oxygen.toFixed(1)} mg/L.`, 'inv');
+  }
+  // fish face today's oxygen first; then it starts to recover
+  suffocate();
+  if (!crash) site.oxygen += (normal - site.oxygen) * .3;
+}
+// every fish in water with less oxygen than its species needs may die that day; the further below, the likelier
+function suffocate() {
   const killed = {};
   for (const f of fish) {
-    if (f.dead || f.state !== 'free' || Math.random() > share * ALGAE_SENS[f.sp]) continue;
+    const need = O2_NEED[f.sp];
+    if (f.dead || f.state !== 'free' || site.oxygen >= need || Math.random() > (need - site.oxygen) / need * .2) continue;
     bump('algae', f.sp); site.algaeDead[f.sp] = (site.algaeDead[f.sp] || 0) + 1; killed[f.sp] = (killed[f.sp] || 0) + 1;
     // at the site on screen the fish floats belly-up to the surface; elsewhere it's simply gone
     if (site === view) Object.assign(f, { state: 'floating', floatT: 0, prey: null, vx: 0, vy: 0 });
     else f.dead = true;
   }
-  site.algae *= .85;  // the dead bloom sinks and rots
   const n = simSum(killed);
-  if (n) log(`<b>Algae bloom died off.</b> Rotting algae used up the oxygen and ≈ ${fmt(realSum(killed))} fish suffocated (${n} on screen${killed.perch ? `, ${killed.perch} of them Nile perch` : ''}).`, 'inv');
+  if (n) log(`Oxygen only ${site.oxygen.toFixed(1)} mg/L: ≈ ${fmt(realSum(killed))} fish suffocated (${n} on screen${killed.perch ? `, ${killed.perch} of them Nile perch, which need ${O2_NEED.perch}+ mg/L` : ''}).`, 'inv');
 }
 // how many young survive fertilisation: each egg batch only hatches if its father was fertile
 function fertilised(B, fert) {
@@ -936,6 +949,8 @@ function updateFish(f, dt, hunters) {
     if ((f.y < 112 && Math.sin(f.wa) < 0) || (f.y > 505 && Math.sin(f.wa) > 0)) f.wa = -f.wa;
     tvx = Math.cos(f.wa) * s.speed; tvy = Math.sin(f.wa) * s.speed * .42;
     if (f.y < 108) tvy += 26; if (f.y > 512) tvy -= 26;
+    // short of oxygen, fish crowd up under the surface to gulp the little oxygen left there
+    if (site.oxygen < O2_NEED[f.sp] * 1.4) { tvy = (112 - f.y) * .9; tvx *= .5; }
     if (f.sp === 'perch') {
       f.hunger -= dt;
       if (f.hunger <= 0 && !(f.huntPause > t)) {
@@ -1362,6 +1377,7 @@ function render() {
   if (opts.fishing > 0) drawNet(site.canoe);
   for (const f of fish) if (f.state === 'free' || f.state === 'approach' || f.state === 'river' || f.state === 'netted' || f.state === 'floating') drawFish(f, undefined, site.fs);
   for (const T of site.traps) { trap = T; drawTrapFront(T); }
+  drawOxygen();
   for (const p of parts) {
     ctx.globalAlpha = Math.min(1, p.life / p.max * 2);
     if (p.kind === 'bub') { ctx.strokeStyle = 'rgba(220,245,240,.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.stroke(); }
@@ -2381,6 +2397,15 @@ function updateUI() {
   updateFactoryPanel();
   drawChart();
 }
+// oxygen readout in the water, turning red when it is too low for Nile perch to breathe
+function drawOxygen() {
+  const o = site.oxygen, low = o < O2_NEED.perch, txt = `Oxygen ${o.toFixed(1)} mg/L${low ? ' · fish suffocating' : o < 5 ? ' · low' : ''}`;
+  ctx.font = '600 12px "IBM Plex Mono", Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const w = ctx.measureText(txt).width + 16;
+  ctx.fillStyle = low ? 'rgba(170,40,20,.88)' : 'rgba(10,30,30,.55)';
+  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(12, SURF + 10, w, 22, 11) : ctx.rect(12, SURF + 10, w, 22); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillText(txt, 20, SURF + 21);
+}
 const ALGAE_WORDS = [[8, 'Clear'], [ALGAE_SAFE, 'Greenish'], [40, 'Algae bloom, risk of fish kills'], [Infinity, 'Thick bloom, frequent fish kills']];
 function updateAlgae() {
   const list = chartScope === 'lake' ? sites : [view], a = list.reduce((x, s) => x + s.algae, 0) / list.length;
@@ -2388,7 +2413,9 @@ function updateAlgae() {
   $('aBar').style.width = `${clamp(a / 80, 0, 1) * 100}%`;
   $('aGauge').setAttribute('aria-valuenow', Math.round(a));
   const start = list.reduce((x, s) => x + s.chl, 0) / list.length, ch = (a - start) / start * 100;
+  const ox = list.reduce((x, s) => x + s.oxygen, 0) / list.length;
   $('aList').innerHTML = [
+    [ox < O2_NEED.perch ? 'var(--invasive)' : 'var(--lake)', `Oxygen in the water (perch need ${O2_NEED.perch}+, healthy is 7–8)`, `${ox.toFixed(1)} mg/L`],
     ['var(--algae)', 'At the start (today\'s real level)', `${start.toFixed(1)} µg/L`],
     ['var(--muted)', 'Open lake in the early 1960s', `≈ ${ALGAE_1960} µg/L`],
     ['var(--native)', 'Change since the start', `${ch > 0 ? '+' : ''}${ch.toFixed(0)}%`],
@@ -2440,7 +2467,7 @@ function tally(list) {
 }
 const realSum = o => Object.keys(o).reduce((a, sp) => a + o[sp] * per[sp], 0);
 const simSum = o => Object.values(o).reduce((a, n) => a + n, 0);
-const CAUSES = [['eaten', 'Eaten by Nile perch', 'var(--invasive)'], ['natural', 'Died young, old or sick', 'var(--muted)'], ['fished', 'Caught by fishers', 'var(--lake)'], ['trapped', 'Caught in prisons and landed', 'var(--balloon)'], ['algae', 'Suffocated after algae blooms', 'var(--algae)']];
+const CAUSES = [['eaten', 'Eaten by Nile perch', 'var(--invasive)'], ['natural', 'Died young, old or sick', 'var(--muted)'], ['fished', 'Caught by fishers', 'var(--lake)'], ['trapped', 'Caught in prisons and landed', 'var(--balloon)'], ['algae', 'Suffocated, oxygen too low', 'var(--algae)']];
 function updateMeters() {
   const T = tally(chartScope === 'lake' ? sites : [view]);
   const born = realSum(T.born), died = CAUSES.reduce((a, [k]) => a + realSum(T[k]), 0), top = Math.max(born, died, 1);
